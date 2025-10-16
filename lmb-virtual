@@ -1,0 +1,283 @@
+app/
+├── src/main/java/com/eelmb/bibliotecavirtual/
+│   ├── auth/
+│   │   ├── LoginActivity.kt
+│   │   └── RegisterActivity.kt
+│   ├── models/
+│   │   ├── Book.kt
+│   │   └── User.kt
+│   ├── activities/
+│   │   ├── MainActivity.kt
+│   │   ├── BookListActivity.kt
+│   │   ├── BookDetailActivity.kt
+│   │   └── MyLoansActivity.kt
+│   ├── adapters/
+│   │   └── BookAdapter.kt
+│   └── utils/
+│       └── FirebaseUtils.kt
+
+data class Book(
+    val id: String = "",
+    val title: String = "",
+    val author: String = "",
+    val year: Int = 0,
+    val description: String = "",
+    val available: Boolean = true,
+    val imageUrl: String = ""
+)
+
+class LoginActivity : AppCompatActivity() {
+    private lateinit var binding: ActivityLoginBinding
+    private lateinit var auth: FirebaseAuth
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityLoginBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        
+        auth = FirebaseAuth.getInstance()
+
+        binding.btnLogin.setOnClickListener {
+            val email = binding.etEmail.text.toString()
+            val password = binding.etPassword.text.toString()
+            
+            if (validateForm(email, password)) {
+                loginUser(email, password)
+            }
+        }
+
+        binding.tvRegister.setOnClickListener {
+            startActivity(Intent(this, RegisterActivity::class.java))
+        }
+    }
+
+    private fun validateForm(email: String, password: String): Boolean {
+        if (email.isEmpty() || !Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
+            binding.etEmail.error = "Email inválido"
+            return false
+        }
+        if (password.length < 6) {
+            binding.etPassword.error = "Senha deve ter pelo menos 6 caracteres"
+            return false
+        }
+        return true
+    }
+
+    private fun loginUser(email: String, password: String) {
+        auth.signInWithEmailAndPassword(email, password)
+            .addOnCompleteListener(this) { task ->
+                if (task.isSuccessful) {
+                    startActivity(Intent(this, MainActivity::class.java))
+                    finish()
+                } else {
+                    Toast.makeText(this, "Falha no login: ${task.exception?.message}", 
+                        Toast.LENGTH_SHORT).show()
+                }
+            }
+    }
+}
+
+class BookListActivity : AppCompatActivity() {
+    private lateinit var binding: ActivityBookListBinding
+    private lateinit var bookAdapter: BookAdapter
+    private lateinit var db: FirebaseFirestore
+    private val bookList = mutableListOf<Book>()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityBookListBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        db = FirebaseFirestore.getInstance()
+        setupRecyclerView()
+        loadBooks()
+
+        binding.swipeRefresh.setOnRefreshListener {
+            loadBooks()
+        }
+    }
+
+    private fun setupRecyclerView() {
+        bookAdapter = BookAdapter(bookList) { book ->
+            val intent = Intent(this, BookDetailActivity::class.java).apply {
+                putExtra("BOOK_ID", book.id)
+            }
+            startActivity(intent)
+        }
+        binding.rvBooks.apply {
+            layoutManager = LinearLayoutManager(this@BookListActivity)
+            adapter = bookAdapter
+        }
+    }
+
+    private fun loadBooks() {
+        binding.swipeRefresh.isRefreshing = true
+        
+        db.collection("books")
+            .whereEqualTo("available", true)
+            .get()
+            .addOnSuccessListener { result ->
+                bookList.clear()
+                for (document in result) {
+                    val book = document.toObject(Book::class.java)
+                    bookList.add(book)
+                }
+                bookAdapter.notifyDataSetChanged()
+                binding.swipeRefresh.isRefreshing = false
+            }
+            .addOnFailureListener { exception ->
+                Toast.makeText(this, "Erro ao carregar livros: ${exception.message}", 
+                    Toast.LENGTH_SHORT).show()
+                binding.swipeRefresh.isRefreshing = false
+            }
+    }
+}
+
+class BookAdapter(
+    private val books: List<Book>,
+    private val onItemClick: (Book) -> Unit
+) : RecyclerView.Adapter<BookAdapter.BookViewHolder>() {
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): BookViewHolder {
+        val binding = ItemBookBinding.inflate(
+            LayoutInflater.from(parent.context), parent, false
+        )
+        return BookViewHolder(binding)
+    }
+
+    override fun onBindViewHolder(holder: BookViewHolder, position: Int) {
+        holder.bind(books[position])
+    }
+
+    override fun getItemCount() = books.size
+
+    inner class BookViewHolder(private val binding: ItemBookBinding) : 
+        RecyclerView.ViewHolder(binding.root) {
+
+        fun bind(book: Book) {
+            binding.tvTitle.text = book.title
+            binding.tvAuthor.text = book.author
+            binding.tvYear.text = book.year.toString()
+
+            // Carregar imagem com Glide ou Picasso
+            Glide.with(binding.root.context)
+                .load(book.imageUrl)
+                .placeholder(R.drawable.book_placeholder)
+                .into(binding.ivBookCover)
+
+            binding.root.setOnClickListener {
+                onItemClick(book)
+            }
+        }
+    }
+}
+
+class BookDetailActivity : AppCompatActivity() {
+    private lateinit var binding: ActivityBookDetailBinding
+    private lateinit var db: FirebaseFirestore
+    private lateinit var auth: FirebaseAuth
+    private var bookId: String = ""
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityBookDetailBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        db = FirebaseFirestore.getInstance()
+        auth = FirebaseAuth.getInstance()
+        bookId = intent.getStringExtra("BOOK_ID") ?: ""
+
+        loadBookDetails()
+        
+        binding.btnBorrow.setOnClickListener {
+            borrowBook()
+        }
+    }
+
+    private fun loadBookDetails() {
+        db.collection("books").document(bookId)
+            .get()
+            .addOnSuccessListener { document ->
+                val book = document.toObject(Book::class.java)
+                book?.let { displayBookDetails(it) }
+            }
+    }
+
+    private fun displayBookDetails(book: Book) {
+        binding.tvTitle.text = book.title
+        binding.tvAuthor.text = book.author
+        binding.tvYear.text = book.year.toString()
+        binding.tvDescription.text = book.description
+
+        Glide.with(this)
+            .load(book.imageUrl)
+            .into(binding.ivBookCover)
+
+        binding.btnBorrow.isEnabled = book.available
+    }
+
+    private fun borrowBook() {
+        val currentUser = auth.currentUser
+        if (currentUser != null) {
+            val loan = hashMapOf(
+                "userId" to currentUser.uid,
+                "bookId" to bookId,
+                "bookTitle" to binding.tvTitle.text.toString(),
+                "loanDate" to FieldValue.serverTimestamp(),
+                "returnDate" to null,
+                "status" to "active"
+            )
+
+            db.collection("loans")
+                .add(loan)
+                .addOnSuccessListener {
+                    // Atualizar disponibilidade do livro
+                    db.collection("books").document(bookId)
+                        .update("available", false)
+                        .addOnSuccessListener {
+                            Toast.makeText(this, "Livro emprestado com sucesso!", 
+                                Toast.LENGTH_SHORT).show()
+                            finish()
+                        }
+                }
+                .addOnFailureListener { e ->
+                    Toast.makeText(this, "Erro ao realizar empréstimo: ${e.message}", 
+                        Toast.LENGTH_SHORT).show()
+                }
+        }
+    }
+}
+
+object FirebaseUtils {
+    fun getCurrentUserId(): String? {
+        return FirebaseAuth.getInstance().currentUser?.uid
+    }
+
+    fun isUserLoggedIn(): Boolean {
+        return FirebaseAuth.getInstance().currentUser != null
+    }
+
+    fun logout(context: Context) {
+        FirebaseAuth.getInstance().signOut()
+        val intent = Intent(context, LoginActivity::class.java)
+        intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        context.startActivity(intent)
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core-ktx:1.9.0'
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'com.google.android.material:material:1.8.0'
+    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
+    
+    // Firebase
+    implementation 'com.google.firebase:firebase-auth-ktx:22.1.1'
+    implementation 'com.google.firebase:firebase-firestore-ktx:24.7.0'
+    
+    // Glide para imagens
+    implementation 'com.github.bumptech.glide:glide:4.15.1'
+    
+    // ViewBinding
+    implementation 'androidx.databinding:viewbinding:8.0.2'
+}
